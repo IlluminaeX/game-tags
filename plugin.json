@@ -1,0 +1,8 @@
+{
+  "name": "game-tags",
+  "common_name": "Game Tags",
+  "description": "Playnite-style tags (completion status etc.) on games.",
+  "author": "Dani",
+  "version": "0.1.1",
+  "useBackend": false
+}
