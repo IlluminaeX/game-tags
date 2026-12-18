@@ -7,3 +7,7 @@ Millennium plugin that gives Steam Playnite-style tags (completion status etc.) 
 - Filter the library by tag
 
 Install: copy this folder to `Steam/millennium/plugins/game-tags` and enable it in Millennium.
+
+## Big Picture mode
+
+Tags work in Big Picture too: tag chips show on library tiles, the game's options menu has a **Tags** group, and the game page has a **+ Tag** button next to the controller/settings buttons that opens a gamepad-friendly tag menu.

@@ -268,45 +268,306 @@ var __gt = (() => {
   function closePopover() {
     allDocs().forEach((d) => d.getElementById(POPOVER_ID)?.remove());
   }
+  var TAG_PALETTE = ["#4caf50", "#2196f3", "#9e9e9e", "#e53935", "#ffc107", "#e91e63", "#26a69a", "#5c6bc0", "#ab47bc", "#ff7043", "#8d6e63", "#26c6da", "#7e57c2", "#66bb6a"];
+  var POP_CSS = `
+#game-tags-popover{animation:gt-pop .14s ease-out;font-family:"Motiva Sans",Arial,sans-serif}
+@keyframes gt-pop{from{opacity:0;transform:translateY(-6px) scale(.98)}to{opacity:1;transform:none}}
+#game-tags-popover *{box-sizing:border-box}
+#game-tags-popover ::-webkit-scrollbar{width:8px}
+#game-tags-popover ::-webkit-scrollbar-thumb{background:#3d566e;border-radius:4px}
+#game-tags-popover .gt-row{display:flex;align-items:center;gap:10px;padding:6px 8px;border-radius:7px;cursor:pointer;transition:background .12s}
+#game-tags-popover .gt-row:hover{background:rgba(255,255,255,.07)}
+#game-tags-popover .gt-act{opacity:0;transition:opacity .12s}
+#game-tags-popover .gt-row:hover .gt-act,#game-tags-popover .gt-row.gt-open .gt-act{opacity:1}
+#game-tags-popover .gt-ib{width:24px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:#9fb0c3;cursor:pointer;font-size:12px;border:none;background:transparent;padding:0}
+#game-tags-popover .gt-ib:hover{background:rgba(255,255,255,.12);color:#fff}
+#game-tags-popover .gt-ib.gt-dis{opacity:.25;pointer-events:none}
+#game-tags-popover input[type=color]::-webkit-color-swatch-wrapper{padding:0}
+#game-tags-popover input[type=color]::-webkit-color-swatch{border:2px solid #fff;border-radius:50%}
+#game-tags-popover .gt-sw{width:20px;height:20px;border-radius:50%;cursor:pointer;border:2px solid transparent;transition:transform .1s}
+#game-tags-popover .gt-sw:hover{transform:scale(1.15)}
+#game-tags-popover .gt-sw.gt-on{border-color:#fff}
+#game-tags-popover .gt-in{width:100%;background:#0d151d;border:1px solid #34495e;color:#e6eaee;border-radius:6px;padding:6px 9px;font-size:13px;outline:none}
+#game-tags-popover .gt-in:focus{border-color:#66c0f4}
+#game-tags-popover .gt-btn{border:none;border-radius:6px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;color:#fff;background:#3d566e}
+#game-tags-popover .gt-btn:hover{background:#4d6a86}
+#game-tags-popover .gt-btn.gt-pri{background:#1a9fff}
+#game-tags-popover .gt-btn.gt-pri:hover{background:#44b4ff}
+#game-tags-popover .gt-btn.gt-danger{background:#8c2f2f}
+#game-tags-popover .gt-btn.gt-danger:hover{background:#c0392b}
+`;
   function openPopover(appId, anchor) {
     closePopover();
-    const pop = doc.createElement("div");
+    if (!doc.getElementById("game-tags-pop-style")) {
+      const st = doc.createElement("style");
+      st.id = "game-tags-pop-style";
+      st.textContent = POP_CSS;
+      doc.head.append(st);
+    }
+    const mk = (tagName, css, text) => {
+      const e = doc.createElement(tagName);
+      if (css) e.style.cssText = css;
+      if (text != null) e.textContent = text;
+      return e;
+    };
+    const pop = mk("div", "");
     pop.id = POPOVER_ID;
     const r = anchor.getBoundingClientRect();
-    pop.style.cssText = `position:fixed;z-index:99999;left:0;top:${r.bottom + 6}px;width:max-content;min-width:200px;max-width:320px;background:#1b2838;border:1px solid #3d4f63;border-radius:6px;padding:8px;box-shadow:0 6px 20px rgba(0,0,0,.6);color:#dcdedf;font-size:13px`;
-    const render = () => {
-      pop.innerHTML = "";
+    const vh = doc.defaultView?.innerHeight ?? 800;
+    pop.style.cssText = `position:fixed;z-index:99999;left:0;${(vh - r.bottom - 16 >= 400 || vh - r.bottom >= r.top) ? `top:${r.bottom + 8}px;max-height:${Math.max(240, vh - r.bottom - 24)}px;` : `bottom:${vh - r.top + 8}px;max-height:${Math.max(240, r.top - 24)}px;`}width:310px;display:flex;flex-direction:column;background:linear-gradient(180deg,#243445,#172230);border:1px solid #3d566e;border-radius:12px;box-shadow:0 14px 40px rgba(0,0,0,.7);color:#dcdedf;font-size:13px;overflow:hidden`;
+    let query = "";
+    let editing = null;
+    let confirmDel = null;
+    let creating = false;
+    let newColor = TAG_PALETTE[load().tags.length % TAG_PALETTE.length];
+    let newName = "";
+
+    // header
+    const head = mk("div", "padding:12px 12px 8px;border-bottom:1px solid rgba(255,255,255,.07)");
+    const titleRow = mk("div", "display:flex;align-items:center;justify-content:space-between;margin-bottom:8px");
+    titleRow.append(mk("div", "font-size:14px;font-weight:700;color:#fff;letter-spacing:.02em", "Tags"));
+    const countEl = mk("div", "font-size:11px;color:#8aa0b5");
+    titleRow.append(countEl);
+    const search = mk("input");
+    search.className = "gt-in";
+    search.placeholder = "Search or create a tag…";
+    head.append(titleRow, search);
+
+    const list = mk("div", "flex:1;overflow-y:auto;padding:6px");
+    const foot = mk("div", "padding:8px;border-top:1px solid rgba(255,255,255,.07);background:rgba(0,0,0,.14)");
+    pop.append(head, list, foot);
+
+    const patch = (id, p) => {
+      const d = load();
+      d.tags = d.tags.map((t) => t.id === id ? { ...t, ...p } : t);
+      save(d);
+    };
+    const createTag = (name, color) => {
+      name = name.trim();
+      if (!name) return;
+      const d = load();
+      const tag = { id: newTagId(name), name, color };
+      d.tags.push(tag);
+      d.games[appId] = [...d.games[appId] ?? [], tag.id];
+      save(d);
+    };
+    const swatches = (current, onPick) => {
+      const wrap = mk("div", "display:flex;flex-wrap:wrap;gap:6px;align-items:center");
+      TAG_PALETTE.forEach((c) => {
+        const s = mk("div", `background:${c}`);
+        s.className = "gt-sw" + (c.toLowerCase() === String(current).toLowerCase() ? " gt-on" : "");
+        s.onclick = (e) => {
+          e.stopPropagation();
+          onPick(c);
+        };
+        wrap.append(s);
+      });
+      const custom = mk("input");
+      custom.type = "color";
+      custom.title = "Custom colour";
+      custom.value = /^#[0-9a-f]{6}$/i.test(current) ? current : "#7e57c2";
+      custom.style.cssText = "width:24px;height:24px;padding:0;border:none;background:transparent;cursor:pointer";
+      custom.onchange = () => onPick(custom.value);
+      custom.onclick = (e) => e.stopPropagation();
+      wrap.append(custom);
+      return wrap;
+    };
+    const renderList = () => {
+      list.innerHTML = "";
       const d = load();
       const on = new Set(d.games[appId] ?? []);
-      for (const tag of d.tags) {
-        const row = doc.createElement("label");
-        row.style.cssText = "display:flex;align-items:center;gap:8px;padding:4px 2px;cursor:pointer";
-        const cb = doc.createElement("input");
-        cb.type = "checkbox";
-        cb.checked = on.has(tag.id);
-        cb.onchange = () => {
-          toggleTag(appId, tag.id);
-          render();
+      countEl.textContent = `${on.size} on this game`;
+      const q = query.trim().toLowerCase();
+      const shown = d.tags.filter((t) => !q || t.name.toLowerCase().includes(q));
+      shown.forEach((tag) => {
+        const idx = d.tags.findIndex((t) => t.id === tag.id);
+        const used = Object.values(d.games).filter((v) => v.includes(tag.id)).length;
+        const block = mk("div");
+        const row = mk("div");
+        row.className = "gt-row" + (editing === tag.id ? " gt-open" : "");
+        const box = mk("div", `width:18px;height:18px;border-radius:5px;flex:0 0 18px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:900;color:#fff;transition:all .12s;${on.has(tag.id) ? `background:${tag.color};border:1px solid ${tag.color}` : "background:#0d151d;border:1px solid #4a6178"}`, on.has(tag.id) ? "✓" : "");
+        const chip = makeChip(tag);
+        chip.dataset.chip = "1";
+        chip.style.fontSize = "12px";
+        const spacer = mk("div", "flex:1");
+        const acts = mk("div", "display:flex;align-items:center;gap:2px");
+        acts.className = "gt-act";
+        const edit = mk("button", "", "✎");
+        edit.className = "gt-ib";
+        edit.title = "Edit tag";
+        edit.onclick = (e) => {
+          e.stopPropagation();
+          editing = editing === tag.id ? null : tag.id;
+          confirmDel = null;
+          renderList();
         };
-        row.append(cb, makeChip(tag));
-        pop.append(row);
+        acts.append(edit);
+        const usedEl = mk("div", "font-size:11px;color:#6f8498;min-width:14px;text-align:right", String(used));
+        usedEl.title = `${used} game${used === 1 ? "" : "s"}`;
+        row.append(box, chip, spacer, acts, usedEl);
+        row.onclick = () => {
+          toggleTag(appId, tag.id);
+          renderList();
+        };
+        block.append(row);
+        if (editing === tag.id) {
+          const panel = mk("div", "margin:2px 6px 8px 34px;padding:10px;border-radius:8px;background:rgba(0,0,0,.25);border:1px solid rgba(255,255,255,.06);display:flex;flex-direction:column;gap:10px");
+          panel.onclick = (e) => e.stopPropagation();
+          const nameIn = mk("input");
+          nameIn.className = "gt-in";
+          nameIn.value = tag.name;
+          nameIn.placeholder = "Tag name";
+          nameIn.oninput = () => {
+            if (!nameIn.value.trim()) return;
+            patch(tag.id, { name: nameIn.value });
+            const nc = makeChip({ ...tag, name: nameIn.value, color: load().tags.find((t) => t.id === tag.id)?.color ?? tag.color });
+            nc.dataset.chip = "1";
+            nc.style.fontSize = "12px";
+            row.querySelector("[data-chip]")?.replaceWith(nc);
+          };
+          nameIn.onkeydown = (e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") {
+              editing = null;
+              renderList();
+            }
+          };
+          const sw = swatches(tag.color, (c) => {
+            patch(tag.id, { color: c });
+            renderList();
+          });
+          const bottom = mk("div", "display:flex;align-items:center;gap:6px");
+          const up = mk("button", "", "▲");
+          up.className = "gt-ib" + (idx === 0 ? " gt-dis" : "");
+          up.title = "Move up (changes dot/pill order)";
+          const down = mk("button", "", "▼");
+          down.className = "gt-ib" + (idx === d.tags.length - 1 ? " gt-dis" : "");
+          down.title = "Move down (changes dot/pill order)";
+          const move = (delta) => {
+            const dd = load();
+            const i = dd.tags.findIndex((t) => t.id === tag.id);
+            const j = i + delta;
+            if (j < 0 || j >= dd.tags.length) return;
+            [dd.tags[i], dd.tags[j]] = [dd.tags[j], dd.tags[i]];
+            save(dd);
+            renderList();
+          };
+          up.onclick = () => move(-1);
+          down.onclick = () => move(1);
+          const del = mk("button", "margin-left:auto", confirmDel === tag.id ? `Really delete? (${used} game${used === 1 ? "" : "s"})` : "Delete tag");
+          del.className = "gt-btn" + (confirmDel === tag.id ? " gt-danger" : "");
+          del.onclick = () => {
+            if (confirmDel !== tag.id) {
+              confirmDel = tag.id;
+              renderList();
+              return;
+            }
+            const dd = load();
+            dd.tags = dd.tags.filter((t) => t.id !== tag.id);
+            Object.keys(dd.games).forEach((k) => dd.games[k] = dd.games[k].filter((t) => t !== tag.id));
+            save(dd);
+            editing = confirmDel = null;
+            renderList();
+          };
+          bottom.append(up, down, del);
+          panel.append(nameIn, sw, bottom);
+          block.append(panel);
+          setTimeout(() => {
+            if (!nameIn.matches(":focus")) nameIn.focus();
+          }, 0);
+        }
+        list.append(block);
+      });
+      if (q && !d.tags.some((t) => t.name.toLowerCase() === q)) {
+        const c = mk("div");
+        c.className = "gt-row";
+        c.append(mk("div", "width:18px;text-align:center;color:#66c0f4;font-weight:900;font-size:16px", "+"), mk("div", "color:#cfe3f5", `Create “${query.trim()}”`));
+        c.onclick = () => {
+          createTag(query, TAG_PALETTE[d.tags.length % TAG_PALETTE.length]);
+          query = search.value = "";
+          renderList();
+        };
+        list.append(c);
+        list.dataset.createRow = "1";
+      } else {
+        delete list.dataset.createRow;
       }
-      const add = doc.createElement("input");
-      add.placeholder = "New tag\u2026 (Enter)";
-      add.style.cssText = "margin-top:6px;width:100%;box-sizing:border-box;background:#0e141b;border:1px solid #3d4f63;color:#dcdedf;border-radius:4px;padding:4px 6px";
-      add.onkeydown = (e) => {
-        e.stopPropagation();
-        if (e.key !== "Enter" || !add.value.trim()) return;
-        const d2 = load();
-        const tag = { id: newTagId(add.value), name: add.value.trim(), color: "#7e57c2" };
-        d2.tags.push(tag);
-        d2.games[appId] = [...d2.games[appId] ?? [], tag.id];
-        save(d2);
-        render();
-      };
-      pop.append(add);
+      if (!shown.length && !q) list.append(mk("div", "padding:18px;text-align:center;color:#7f93a7", "No tags yet. Create your first one below."));
     };
-    render();
+    const renderFoot = () => {
+      foot.innerHTML = "";
+      if (!creating) {
+        const b = mk("button", "width:100%", "+ New tag");
+        b.className = "gt-btn";
+        b.onclick = () => {
+          creating = true;
+          renderFoot();
+        };
+        foot.append(b);
+        return;
+      }
+      const box = mk("div", "display:flex;flex-direction:column;gap:10px;padding:2px");
+      const inp = mk("input");
+      inp.className = "gt-in";
+      inp.placeholder = "Tag name";
+      inp.value = newName;
+      const preview = mk("div", "min-height:24px;display:flex;align-items:center");
+      const drawPreview = () => {
+        preview.innerHTML = "";
+        preview.append(makeChip({ name: inp.value.trim() || "Preview", color: newColor }));
+      };
+      drawPreview();
+      inp.oninput = () => {
+        newName = inp.value;
+        drawPreview();
+      };
+      const submit = () => {
+        if (!inp.value.trim()) return;
+        createTag(inp.value, newColor);
+        newName = "";
+        creating = false;
+        newColor = TAG_PALETTE[load().tags.length % TAG_PALETTE.length];
+        renderList();
+        renderFoot();
+      };
+      inp.onkeydown = (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") submit();
+      };
+      const sw = swatches(newColor, (c) => {
+        newColor = c;
+        renderFoot();
+      });
+      const btns = mk("div", "display:flex;gap:6px;justify-content:flex-end");
+      const cancel = mk("button", "", "Cancel");
+      cancel.className = "gt-btn";
+      cancel.onclick = () => {
+        creating = false;
+        renderFoot();
+      };
+      const ok = mk("button", "", "Create & add");
+      ok.className = "gt-btn gt-pri";
+      ok.onclick = submit;
+      btns.append(cancel, ok);
+      box.append(inp, preview, sw, btns);
+      foot.append(box);
+      setTimeout(() => inp.focus(), 0);
+    };
+    search.oninput = () => {
+      query = search.value;
+      editing = null;
+      renderList();
+    };
+    search.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && list.dataset.createRow) {
+        createTag(query, TAG_PALETTE[load().tags.length % TAG_PALETTE.length]);
+        query = search.value = "";
+        renderList();
+      }
+    };
+    renderList();
+    renderFoot();
     doc.body.append(pop);
     const vw = doc.defaultView?.innerWidth ?? 1e3;
     pop.style.left = `${Math.max(8, Math.min(r.right - pop.offsetWidth, vw - pop.offsetWidth - 8))}px`;
@@ -314,9 +575,18 @@ var __gt = (() => {
       if (!pop.contains(e.target) && e.target !== anchor) {
         closePopover();
         doc.removeEventListener("mousedown", away, true);
+        doc.removeEventListener("keydown", esc, true);
+      }
+    };
+    const esc = (e) => {
+      if (e.key === "Escape") {
+        closePopover();
+        doc.removeEventListener("mousedown", away, true);
+        doc.removeEventListener("keydown", esc, true);
       }
     };
     doc.addEventListener("mousedown", away, true);
+    doc.addEventListener("keydown", esc, true);
   }
   function buildBar(appId) {
     const bar = doc.createElement("div");
@@ -339,9 +609,12 @@ var __gt = (() => {
   }
   var LIB_CLASS = "game-tags-lib";
   function appIdOf(item) {
-    const img = item.querySelector('img[src*="/assets/"], img[src*="/customimages/"]');
-    const m = img?.src.match(/\/(?:assets|customimages)\/(\d+)/);
-    return m ? parseInt(m[1], 10) : null;
+    const imgs = item.querySelectorAll('img[src*="/assets/"], img[src*="/customimages/"], img[src*="/steam/apps/"]');
+    for (const img of imgs) {
+      const m = img.src.match(/\/(?:assets|customimages)\/(\d+)|\/steam\/apps\/(\d+)\//);
+      if (m) return parseInt(m[1] ?? m[2], 10);
+    }
+    return null;
   }
   function decorateLibrary(d, data) {
     const byId = new Map(data.tags.map((t) => [t.id, t]));
@@ -355,13 +628,22 @@ var __gt = (() => {
         const own = new Set(appId === null ? [] : data.games[appId] ?? []);
         const tags = data.tags.filter((t2) => own.has(t2.id));
         let tileTop = isTile && !hasSteamClass(el, "Landscape", "LibraryItemBox") && el.parentElement?.querySelector(sel("AppPortraitBannerContainer")) ? 32 : 6;
-        if (isTile) {
+        // wide cards on the desktop already have room next to the other pills, so only portrait/Big Picture tiles dodge them
+        const wideDesktop = isTile && !/Big Picture/i.test(d.title || "") && (() => {
+          const w = el.getBoundingClientRect();
+          return w.width > w.height * 1.2;
+        })();
+        if (isTile && !wideDesktop) {
           // sit below any other overlay pill on the tile (LuaTools, "New to library", download labels...)
           const tr = el.getBoundingClientRect();
-          el.querySelectorAll("*").forEach((n) => {
-            if (n.closest("." + LIB_CLASS) || n.childElementCount || !n.textContent.trim()) return;
+          (el.parentElement ?? el).querySelectorAll("*").forEach((n) => {
+            if (n.closest("." + LIB_CLASS) || !n.textContent.trim()) return;
+            if (n.childElementCount && !(n.className && /ltt-card/.test(String(n.className)))) {
+              const pos = d.defaultView.getComputedStyle(n).position;
+              if (pos !== "absolute" && pos !== "fixed") return;
+            }
             const r = n.getBoundingClientRect();
-            if (r.height < 8 || r.height > 40 || r.top - tr.top > tr.height * 0.45) return;
+            if (r.left + r.width / 2 < tr.left || r.left + r.width / 2 > tr.right || r.top < tr.top - 4 || r.height < 8 || r.height > 40 || r.top - tr.top > tr.height * 0.45) return;
             tileTop = Math.max(tileTop, Math.ceil(r.bottom - tr.top) + 4);
           });
         }
@@ -377,12 +659,26 @@ var __gt = (() => {
         if (isTile) {
           const top = tileTop;
           box.style.cssText = `position:absolute;right:4px;top:${top}px;display:flex;flex-direction:column;align-items:flex-end;gap:3px;pointer-events:none;z-index:5`;
-          tags.forEach((tag) => {
+          const pills = d.createElement("div");
+          pills.style.cssText = "display:contents";
+          box.append(pills);
+          // at most 3 named pills so the art stays visible; any more collapse into small dots underneath
+          tags.slice(0, 3).forEach((tag) => {
             const chip = makeChip(tag, d);
             chip.style.fontSize = "10px";
             chip.style.padding = "1px 8px";
-            box.append(chip);
+            pills.append(chip);
           });
+          if (tags.length > 3) {
+            const more = d.createElement("div");
+            more.style.cssText = "display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px;width:51px;box-sizing:content-box;margin-right:3px";
+            tags.slice(3).forEach((tag) => {
+              const dot = d.createElement("span");
+              dot.style.cssText = `box-sizing:border-box;flex:0 0 9px;width:9px;height:9px;border-radius:50%;background:${tag.color};border:1px solid rgba(255,255,255,.55);box-shadow:0 1px 3px rgba(0,0,0,.5)`;
+              more.append(dot);
+            });
+            box.append(more);
+          }
         } else {
           box.style.cssText = "position:absolute;right:8px;top:50%;transform:translateY(-50%);display:flex;gap:3px;pointer-events:none";
           tags.forEach((tag) => {
@@ -506,7 +802,7 @@ var __gt = (() => {
         if (Date.now() - started < 500 || !gone) return;
         clearInterval(watch);
         setOpen(false);
-      }, 150);
+      }, 60);
     };
     const button = R.createElement(
       "div",
@@ -574,6 +870,144 @@ var __gt = (() => {
     }
     return ToolTipCmp;
   }
+  // ---- Big Picture mode: the game page is rendered by Steam's separate gamepad UI, so it gets its own small bar ----
+  var BPM_BAR_ID = "game-tags-bpm-bar";
+  var BPM_CSS = ".game-tags-bpm-focus.gpfocus, .game-tags-bpm-focus:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }";
+  function bpmDoc() {
+    for (const p of window.g_PopupManager?.GetPopups?.() ?? []) {
+      if (/BPM/.test(p?.m_strName ?? "")) {
+        try {
+          return p.m_popup?.document ?? p.window?.document ?? null;
+        } catch {
+        }
+      }
+    }
+    return null;
+  }
+  function bpmAppId(btn) {
+    try {
+      let f = btn && btn[Object.keys(btn).find((k) => k.startsWith("__reactFiber"))];
+      while (f && !f.memoizedProps?.history) f = f.return;
+      const m = f?.memoizedProps?.history?.location?.pathname?.match(/\/library\/app\/(\d+)/);
+      return m ? parseInt(m[1], 10) : null;
+    } catch {
+      return null;
+    }
+  }
+  // the big Install/Play button on the game page: leftmost wide, button-height focusable in the upper-middle of the screen
+  function bpmMainButton(d) {
+    const h = d.defaultView?.innerHeight ?? 0;
+    const cands = [...d.querySelectorAll(".Focusable")].filter((e) => {
+      const r = e.getBoundingClientRect();
+      return r.width >= 100 && r.width <= 500 && r.height >= 36 && r.height <= 70 && r.left >= 10 && r.left <= 90 && r.top > h * 0.25 && r.top < h * 0.75 && e.children.length > 0;
+    });
+    return cands.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0] ?? null;
+  }
+  function layoutPos(el) {
+    let x = 0, y = 0;
+    for (let e = el; e; e = e.offsetParent) {
+      x += e.offsetLeft;
+      y += e.offsetTop;
+    }
+    return { x, y };
+  }
+  function openBpmTagMenu(d, appId, anchor) {
+    const data = load();
+    const on = new Set(data.games[appId] ?? []);
+    const R = window.SP_REACT;
+    // Steam can fire both onClick and onSelected for one press, so each item sets a fixed outcome instead of flipping.
+    const toggle = (id) => {
+      const x = load();
+      const cur = new Set(x.games[appId] ?? []);
+      on.has(id) ? cur.delete(id) : cur.add(id);
+      x.games[appId] = [...cur];
+      save(x);
+    };
+    return showContextMenu(
+      R.createElement(Menu, { label: "Tags" }, data.tags.map((tag) => R.createElement(MenuItem, { key: tag.id, onClick: () => toggle(tag.id), onSelected: () => toggle(tag.id) }, (on.has(tag.id) ? "\u2713  " : "     ") + tag.name.toUpperCase())), R.createElement(MenuItem, { key: "gt-new", onClick: () => openNewTagModal(appId), onSelected: () => openNewTagModal(appId) }, "+  New tag\u2026")),
+      anchor,
+      { bForcePopup: true }
+    );
+  }
+  // the action row (Install | spacer | controller + settings buttons) and the Steam nav-node context that wraps it
+  function bpmFindRow(btn) {
+    let row = btn.parentElement;
+    for (let n = 0; row && n < 8; n++, row = row.parentElement) {
+      if (row.children.length >= 3 && row.getBoundingClientRect().width > 800) break;
+    }
+    if (!row || row.children.length < 3) return null;
+    let f = btn[Object.keys(btn).find((k) => k.startsWith("__reactFiber"))];
+    for (; f; f = f.return) {
+      const ty = f.type;
+      const v = f.memoizedProps?.value;
+      if (ty && typeof ty === "object" && v && typeof v === "object" && v.m_element === row && typeof v.AddChild === "function") return { row, ctx: ty, node: v };
+    }
+    return { row, ctx: null, node: null };
+  }
+  var bpmSeen = { key: "", since: 0 };
+  function removeBpmBar(bar) {
+    try {
+      bar?.__gtRoot?.unmount();
+    } catch {
+    }
+    bar?.remove();
+  }
+  // true once the element and everything above it is fully opaque (Steam fades the page in)
+  function fullyShown(d, el) {
+    const w = d.defaultView;
+    for (let e = el; e && e !== d.documentElement; e = e.parentElement) {
+      if (parseFloat(w.getComputedStyle(e).opacity) < 0.99) return false;
+    }
+    return true;
+  }
+  function syncBpm(data) {
+    const d = bpmDoc();
+    if (!d) return;
+    let bar = d.getElementById(BPM_BAR_ID);
+    if (bar && (!bar.__btn?.isConnected || !bar.isConnected)) {
+      removeBpmBar(bar);
+      bar = null;
+    }
+    const btn = bar?.__btn ?? bpmMainButton(d);
+    const appId = btn ? bpmAppId(btn) : null;
+    if (!btn || !appId) {
+      removeBpmBar(bar);
+      bpmSeen = { key: "", since: 0 };
+      return;
+    }
+    const own = new Set(data.games[appId] ?? []);
+    const tags = data.tags.filter((t) => own.has(t.id));
+    const sig = appId + "|" + tags.map((t) => t.id + t.name + t.color).join(",");
+    if (bar?.dataset.sig === sig) return;
+    // the bar lives inside the page's own action row, so it fades in together with the page and needs no extra wait
+    const key = String(appId);
+    if (bpmSeen.key !== key) bpmSeen = { key, since: Date.now() };
+    removeBpmBar(bar);
+    const found = bpmFindRow(btn);
+    if (!found) return;
+    const { row, ctx, node } = found;
+    bar = d.createElement("div");
+    bar.id = BPM_BAR_ID;
+    bar.dataset.sig = sig;
+    bar.__btn = btn;
+    bar.style.cssText = "display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:0 0 auto;margin:0 16px 0 auto";
+    const st = d.createElement("style");
+    st.textContent = BPM_CSS;
+    bar.append(st);
+    tags.forEach((t) => bar.append(makeChip(t, d)));
+    const host = d.createElement("div");
+    bar.append(host);
+    row.insertBefore(bar, row.lastElementChild);
+    const R = window.SP_REACT;
+    const Foc = window.MILLENNIUM_API.Focusable;
+    const open = () => openBpmTagMenu(d, appId, host);
+    const pill = R.createElement("div", { style: { background: "rgba(255,255,255,.14)", color: "#fff", border: "1px solid rgba(255,255,255,.35)", borderRadius: 999, padding: "6px 18px", fontSize: 14, fontWeight: 700, letterSpacing: ".04em", cursor: "pointer", boxShadow: "0 2px 6px rgba(0,0,0,.45)" } }, "+ Tag");
+    const root = window.SP_REACTDOM.createRoot(host);
+    // The Focusable has to register with Steam's gamepad navigation tree, so it is rendered under the same nav-node context as the Install row.
+    const focusable = Foc ? R.createElement(Foc, { className: "game-tags-bpm-focus", onActivate: open, onClick: open, onOKActionDescription: "Tags", style: { borderRadius: 999 } }, pill) : pill;
+    root.render(ctx && node ? R.createElement(ctx, { value: node }, focusable) : focusable);
+    bar.__gtRoot = root;
+  }
   var dirty = true;
   window.addEventListener("game-tags:changed", () => dirty = true);
   function sync() {
@@ -588,6 +1022,11 @@ var __gt = (() => {
         injectFilterButton(d);
       } catch {
       }
+    }
+    try {
+      syncBpm(data);
+    } catch (e) {
+      console.warn("Game Tags: Big Picture bar failed", e);
     }
     const appId = currentAppId();
     const row = findTarget();
@@ -605,15 +1044,24 @@ var __gt = (() => {
     dirty = false;
   }
   var timer;
+  var bpmTimer;
   function start() {
     stop();
     timer = window.setInterval(sync, 500);
+    bpmTimer = window.setInterval(() => {
+      try {
+        syncBpm(load());
+      } catch {
+      }
+    }, 150);
     sync();
   }
   function stop() {
     if (timer) clearInterval(timer);
+    if (bpmTimer) clearInterval(bpmTimer);
     allDocs().forEach((d) => {
       d.getElementById(BAR_ID)?.remove();
+      d.getElementById("game-tags-bpm-bar")?.remove();
       d.querySelectorAll("." + LIB_CLASS).forEach((e) => e.remove());
       const fb = d.getElementById(FILTER_BTN_ID);
       try {
@@ -811,10 +1259,19 @@ var __gt = (() => {
     setTimeout(() => showModal(window.SP_REACT.createElement(NewTagModal, { appid }), target.defaultView, { strTitle: "Create a new tag", bNeverPopOut: true }), 0);
   }
   var insertTagsOnly = (menuItems, appid) => {
-    if (!MenuGroup || !MenuItem || !appid || menuItems.find((item) => item?.key === "game-tags-group")) return false;
+    if (!MenuGroup || !MenuItem || !appid) return false;
+    // Steam reuses the same items array between menus, so drop a group left over from another game and rebuild it for this one.
+    for (let i = menuItems.length - 1; i >= 0; i--) if (menuItems[i]?.key === "game-tags-group") menuItems.splice(i, 1);
     const data = load();
     const on = new Set(data.games[appid] ?? []);
     const h = window.SP_REACT.createElement;
+    const addToGame = (tagId) => {
+      const d = load();
+      const cur = d.games[appid] ?? [];
+      if (cur.includes(tagId)) return;
+      d.games[appid] = [...cur, tagId];
+      save(d);
+    };
     const removeFromGame = (tagId) => {
       const d = load();
       d.games[appid] = (d.games[appid] ?? []).filter((x) => x !== tagId);
@@ -845,14 +1302,17 @@ var __gt = (() => {
     const newTagLabel = h("span", { style: { display: "flex", justifyContent: "center", width: "100%" } }, h("span", { style: { position: "relative" } }, h("span", { style: { position: "absolute", right: "100%", marginRight: 8, top: "50%", transform: "translateY(-50%)", opacity: 0.6, fontSize: "1.15em", lineHeight: 1 } }, "+"), "New tag…"));
     const tail = [
       steamNew.sep ? window.SP_REACT.cloneElement(steamNew.sep, { key: "game-tags-sep" }) : MenuSeparator ? h(MenuSeparator, { key: "game-tags-sep" }) : null,
-      steamNew.item ? window.SP_REACT.cloneElement(steamNew.item, { key: "game-tags-new", onSelected: openNewTag, onClick: void 0, disabled: false }, newTagLabel) : h(MenuItem, { key: "game-tags-new", onClick: openNewTag }, newTagLabel)
+      steamNew.item ? window.SP_REACT.cloneElement(steamNew.item, { key: "game-tags-new", onSelected: openNewTag, onClick: void 0, disabled: false }, newTagLabel) : h(MenuItem, { key: "game-tags-new", onClick: openNewTag, onSelected: openNewTag }, newTagLabel)
     ];
     const group = h(MenuGroup, { key: "game-tags-group", label: "Tags" }, [...data.tags.map((tag) => h(
       MenuItem,
       {
         key: tag.id,
         onClick: () => {
-          if (!on.has(tag.id)) toggleTag(appid, tag.id);
+          addToGame(tag.id);
+        },
+        onSelected: () => {
+          addToGame(tag.id);
         }
       },
       h("span", { className: on.has(tag.id) ? "gt-applied" : void 0, onClick: on.has(tag.id) ? (e) => { if (!e.target?.closest?.(".gt-x")) e.stopPropagation(); } : void 0, style: { display: "flex", alignItems: "center", justifyContent: "flex-start", gap: 0, width: "100%", paddingLeft: 8, boxSizing: "border-box" } }, on.has(tag.id) ? xButton(tag.id) : null, h("span", { style: on.has(tag.id) ? { opacity: 0.4, pointerEvents: "none", textTransform: "uppercase" } : { textTransform: "uppercase" } }, tag.name), on.has(tag.id) ? h("style", null, inertCss) : null)
