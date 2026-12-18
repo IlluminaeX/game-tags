@@ -219,6 +219,9 @@ var __gt = (() => {
   function sel(name, near) {
     return classSelectors(name, near).join(", ");
   }
+  function isSel(name, near) {
+    return ":is(" + sel(name, near) + ")";
+  }
   function hasSteamClass(el, name, near) {
     if (!el?.classList) return false;
     if (el.classList.contains(name)) return true;
@@ -695,169 +698,336 @@ var __gt = (() => {
     });
   }
   var { Menu, showContextMenu } = window.MILLENNIUM_API;
-  var FILTER_BTN_ID = "game-tags-filter-btn";
-  var FILTER_PREFIX = "Tag filter";
+  // Library Filters > "Tags": a section in Steam's own filter pane with one checkbox per tag (plus Untagged), and a tag in the
+  // search box, like Steam's own filters. The rule is applied by Steam's own filter machinery: the filter class every library
+  // filter extends gets MatchesImpl / MatchesScoredImpl / bIsEmpty wrapped, and the on/off state is a numeric key in the
+  // observable m_filterSpec, so the game list and collection pages redraw by themselves. The chosen tags are remembered here
+  // (Steam drops unknown keys when it loads its saved filter) and the key is put back every pass.
+  var FILTER_KEY = "gameTagsFilter";
+  var FILTER_STORE = "game-tags:filter";
   var UNTAGGED = "__untagged__";
-  var filterCollections = () => {
+  var filterCount = 1;
+  var searchHadKey = false;
+  var selectedTags = () => {
     try {
-      return (collectionStore.userCollections ?? []).filter((c) => String(c.displayName).startsWith(FILTER_PREFIX));
+      const v = JSON.parse(localStorage.getItem(FILTER_STORE) || "[]");
+      return Array.isArray(v) ? v : [];
     } catch {
       return [];
     }
   };
-  var filterCreatedAt = 0;
-  var activeFilterId = null;
-  var deleting = false;
-  async function deleteFilterCollections() {
-    if (deleting) return;
-    deleting = true;
+  var setSelectedTags = (list) => {
     try {
-      const ids = new Set(activeFilterId ? [activeFilterId] : []);
-      filterCollections().forEach((c) => ids.add(c.id));
-      for (const id of ids) {
-        const coll = collectionStore.GetCollection(id);
-        if (coll) await coll.Delete();
-      }
-    } catch (e) {
-      console.warn("Game Tags: could not remove filter collection", e);
-    } finally {
-      activeFilterId = null;
-      deleting = false;
+      if (list.length) localStorage.setItem(FILTER_STORE, JSON.stringify(list));
+      else localStorage.removeItem(FILTER_STORE);
+    } catch {
     }
+  };
+  var filterOn = (f) => !!f?.m_filterSpec?.[FILTER_KEY]; // reading it lets MobX track it
+  var libraryFilter = () => window.uiStore?.collectionsAppFilter || null;
+  var searchFilter = () => window.uiStore?.BIsSearchActive?.() ? window.uiStore.currentAppFilter : null;
+  function filterBase() {
+    let proto = libraryFilter() && Object.getPrototypeOf(libraryFilter());
+    let base = null;
+    while (proto && proto !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(proto, "MatchesImpl")) base = proto;
+      proto = Object.getPrototypeOf(proto);
+    }
+    return base;
   }
-  function cleanupFilterIfLeft() {
-    if (!activeFilterId || deleting || Date.now() - filterCreatedAt < 4e3) return;
-    const path = MainWindowBrowserManager?.m_lastLocation?.pathname;
-    if (path === "/library/collection/" + activeFilterId) return;
-    deleteFilterCollections();
+  function appMatchesTags(app) {
+    const want = selectedTags();
+    if (!want.length) return true;
+    const own = load().games[app?.appid] ?? [];
+    return want.some((id) => id === UNTAGGED ? own.length === 0 : own.includes(id));
   }
-  async function clearFilter(navigateHome) {
-    await deleteFilterCollections();
-    if (navigateHome) MainWindowBrowserManager.m_history.push("/library/home");
-  }
-  async function applyFilter(tagId) {
-    const data = load();
-    const label = tagId === UNTAGGED ? "Untagged" : data.tags.find((t) => t.id === tagId)?.name ?? tagId;
-    const apps = (collectionStore.allGamesCollection?.allApps ?? []).filter((app) => {
-      const tags = data.games[app.appid] ?? [];
-      return tagId === UNTAGGED ? tags.length === 0 : tags.includes(tagId);
-    });
-    await clearFilter(false);
-    const coll = collectionStore.NewUnsavedCollection(`${FILTER_PREFIX}: ${label}`, void 0, []);
-    coll.AsDragDropCollection().AddApps(apps);
-    await coll.Save();
-    filterCreatedAt = Date.now();
-    activeFilterId = coll.id;
-    MainWindowBrowserManager.m_history.push("/library/collection/" + coll.id);
-  }
-  function openFilterMenu(anchor) {
-    const data = load();
-    const count = (id) => (collectionStore.allGamesCollection?.allApps ?? []).filter((a) => (data.games[a.appid] ?? []).includes(id)).length;
-    const untagged = (collectionStore.allGamesCollection?.allApps ?? []).filter((a) => !(data.games[a.appid] ?? []).length).length;
-    return showContextMenu(
-      /* @__PURE__ */ window.SP_REACT.createElement(Menu, { label: "Filter by tag" }, data.tags.map((tag) => /* @__PURE__ */ window.SP_REACT.createElement(MenuItem, { key: tag.id, onClick: () => applyFilter(tag.id) }, tag.name, " (", count(tag.id), ")")), /* @__PURE__ */ window.SP_REACT.createElement(MenuItem, { key: UNTAGGED, onClick: () => applyFilter(UNTAGGED) }, "Untagged (", untagged, ")"), filterCollections().length > 0 && /* @__PURE__ */ window.SP_REACT.createElement(MenuItem, { key: "clear", onClick: () => clearFilter(true) }, "Clear tag filter")),
-      anchor,
-      { bForcePopup: true }
-    );
-  }
-  function injectFilterButton(d) {
-    const adv = d.querySelector(sel("AdvancedSearchContainer", "AdvancedSearchButton"));
-    const parent = adv?.parentElement;
-    if (!adv || !parent || parent.querySelector("#" + FILTER_BTN_ID)) return;
-    // Reuse the native filter button's classes so Steam's own CSS gives the same grey icon that turns white on hover,
-    // and render inside Steam's ToolTip component so the tooltip is themed like the native one.
-    const strip = (cls) => String(cls ?? "").split(" ").filter((c) => c && c !== "AdvancedSearchContainer" && c !== "AdvancedSearchButton").join(" ");
-    const host = d.createElement("div");
-    host.id = FILTER_BTN_ID;
-    host.className = String(adv.className ?? "");
-    host.style.flex = "0 0 32px";
-    const R = window.SP_REACT;
-    const contClass = adv.classList[0];
-    const btnClass = adv.querySelector(sel("AdvancedSearchButton", "AdvancedSearchContainer"))?.classList[0];
-    // The native filter pane lives inside its container, so the container stays :hover (highlighted) while it is open.
-    // Our menu is a separate popup window, so we freeze the hovered look (read at click time, while the pointer is over
-    // the button) onto the button until the menu closes. Works for any theme because it copies the computed hover styles.
-    const setOpen = (v) => {
-      const p = host.querySelector("path");
-      const openClass = findOpenClass(d, contClass, btnClass);
-      if (openClass) host.classList.toggle(openClass, v);
-      if (!v) {
-        host.style.removeProperty("background-color");
-        p?.style.removeProperty("fill");
-        return;
-      }
-      const win = d.defaultView;
-      const bg = win.getComputedStyle(host).backgroundColor;
-      const fill = p ? win.getComputedStyle(p).fill : "";
-      if (bg) host.style.setProperty("background-color", bg, "important");
-      if (p && fill) p.style.setProperty("fill", fill, "important");
+  function patchAppFilter() {
+    const base = filterBase();
+    if (!base) return null;
+    if (base.__gtFilter) return base;
+    const matches = base.MatchesImpl, scored = base.MatchesScoredImpl;
+    const empty = Object.getOwnPropertyDescriptor(base, "bIsEmpty");
+    if (typeof matches !== "function" || typeof scored !== "function" || !empty?.get) return null;
+    base.MatchesImpl = function(app) {
+      return matches.call(this, app) && (!filterOn(this) || appMatchesTags(app));
     };
-    const onClick = () => {
-      setOpen(true);
-      const menu = openFilterMenu(host);
-      // keep the highlight until Steam reports the menu as hidden (it lives in its own popup window)
-      const started = Date.now();
-      const watch = setInterval(() => {
-        const gone = !menu || menu.m_bVisible === false || Date.now() - started > 3e5;
-        if (Date.now() - started < 500 || !gone) return;
-        clearInterval(watch);
-        setOpen(false);
-      }, 60);
+    base.MatchesScoredImpl = function(app) {
+      const score = scored.call(this, app);
+      return score && (!filterOn(this) || appMatchesTags(app)) ? score : 0;
     };
-    const button = R.createElement(
-      "div",
-      { className: String(adv.querySelector(sel("AdvancedSearchButton", "AdvancedSearchContainer"))?.className ?? ""), onClick, title: getToolTip() ? void 0 : "Filter by tag" },
-      R.createElement("div", null, R.createElement("svg", { viewBox: "-3 -3 30 30" }, R.createElement("path", { d: TAG_ICON_PATH, fillRule: "evenodd" })))
-    );
-    const ToolTip = getToolTip();
-    const root = window.SP_REACTDOM.createRoot(host);
-    root.render(ToolTip ? R.createElement(ToolTip, { toolTipContent: "Filter by tag" }, button) : button);
-    host.__gtRoot = root;
-    adv.after(host);
+    Object.defineProperty(base, "bIsEmpty", { ...empty, get() {
+      return !filterOn(this) && empty.get.call(this);
+    } });
+    base.__gtFilter = { matches, scored, empty };
+    return base;
   }
-  // Steam's CSS highlights the native filter icon with the same rule for :hover and for an "open" modifier class on the
-  // container. Find that hashed modifier in the stylesheet so our button can reuse it while its menu is open.
-  var openClassCache = null;
-  function findOpenClass(d, contClass, btnClass) {
-    if (openClassCache) return openClassCache;
-    if (!contClass || !btnClass) return null;
-    const needle = "." + CSS.escape(contClass) + ".";
-    const tail = " ." + CSS.escape(btnClass) + " svg path";
-    const pick = (s) => {
-      let from = 0;
-      for (; ; ) {
-        const i = s.indexOf(needle, from);
-        if (i < 0) return null;
-        const rest = s.slice(i + needle.length);
-        const j = rest.indexOf(tail);
-        const cls = j > 0 ? rest.slice(0, j) : "";
-        if (cls && !cls.includes(" ") && !cls.includes(":") && !cls.includes(",") && !cls.includes(".")) return cls;
-        from = i + needle.length;
-      }
-    };
-    const walk = (rules) => {
-      for (const r of rules) {
-        if (r.cssRules && !r.selectorText) {
-          const found = walk(r.cssRules);
-          if (found) return found;
-          continue;
-        }
-        const s = r.selectorText;
-        if (s && s.includes(":hover")) {
-          const m = pick(s);
-          if (m) return m;
-        }
-      }
-      return null;
-    };
-    for (const ss of d.styleSheets) {
+  function stampFilter(filter, on) {
+    const spec = filter?.m_filterSpec;
+    if (!spec) return;
+    const want = on ? filterCount : 0;
+    if ((spec[FILTER_KEY] || 0) !== want) spec[FILTER_KEY] = want;
+  }
+  function syncTagFilter() {
+    const base = patchAppFilter();
+    const ui = window.uiStore;
+    if (!base || !ui) return;
+    let on = selectedTags().length > 0;
+    // the search ended while our key was on (tag's x, clear-all X, Escape): the user cleared it
+    if (on && searchHadKey && !ui.BIsSearchActive?.()) {
+      setSelectedTags([]);
+      on = false;
+    }
+    stampFilter(libraryFilter(), on);
+    if (on && !ui.BIsSearchActive?.()) {
       try {
-        const found = walk(ss.cssRules);
-        if (found) return openClassCache = found;
+        const search = new base.constructor();
+        stampFilter(search, true);
+        ui.StartSearchByType(search);
       } catch {
       }
+    } else {
+      stampFilter(searchFilter(), on);
     }
-    return null;
+    searchHadKey = filterOn(searchFilter());
+  }
+  function setSelection(list) {
+    if (!patchAppFilter()) return;
+    setSelectedTags(list);
+    filterCount++;
+    searchHadKey = false; // this change is the user's own
+    syncTagFilter();
+    const s = searchFilter();
+    if (!list.length && s?.bIsEmpty) window.uiStore.ResetSearch();
+  }
+  function tagLabel() {
+    const data = load();
+    return selectedTags().map((id) => id === UNTAGGED ? "Untagged" : data.tags.find((t) => t.id === id)?.name ?? id).join(", ");
+  }
+  var TAG_X_SVG = '<svg xmlns="http://www.w3.org/2000/svg" class="SVGIcon_Button SVGIcon_X_Line" width="10" height="10" viewBox="0 0 256 256" style="width:10px;height:10px"><line fill="none" stroke="#FFFFFF" stroke-width="45" stroke-miterlimit="10" x1="212" y1="212" x2="44" y2="44"></line><line fill="none" stroke="#FFFFFF" stroke-width="45" stroke-miterlimit="10" x1="44" y1="212" x2="212" y2="44"></line></svg>';
+  function tagSearchBox(d) {
+    const input = d.querySelector(isSel("SearchInput", "SearchFilterInput") + " > " + isSel("SearchFilterInput", "SearchByTypePrompt"));
+    const on = filterOn(searchFilter()) && selectedTags().length > 0;
+    d.querySelectorAll("[data-gt-tag]").forEach((t) => {
+      if (!on || t.parentElement !== input) t.remove();
+      else if (t.firstChild?.nextSibling && t.children[1].textContent !== tagLabel()) t.children[1].textContent = tagLabel();
+    });
+    if (!on || !input) return;
+    if (input.querySelector(":scope > [data-gt-tag]")) return;
+    const seen = input.querySelector(":scope > " + isSel("FilterTag", "FiltertagSpacer") + ":not([data-gt-tag])");
+    const spacerSeen = seen?.querySelector(isSel("FiltertagSpacer"));
+    const tagClass = seen?.className ?? ((steamClass("FilterTag", "FiltertagSpacer") ?? "FilterTag") + " Focusable");
+    const spacerClass = spacerSeen?.className ?? (steamClass("FiltertagSpacer") ?? "FiltertagSpacer");
+    const tag = d.createElement("div");
+    tag.className = tagClass;
+    tag.setAttribute("data-gt-tag", "");
+    tag.tabIndex = 0;
+    const spacer = () => {
+      const e = d.createElement("div");
+      e.className = spacerClass;
+      return e;
+    };
+    const label = d.createElement("div");
+    label.textContent = tagLabel();
+    const x = d.createElement("div");
+    x.innerHTML = TAG_X_SVG;
+    tag.append(spacer(), label, x, spacer());
+    const remove = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setSelection([]);
+      allDocs().forEach(tagFilterPane);
+    };
+    tag.addEventListener("click", remove);
+    tag.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") remove(e);
+    });
+    const prompt = input.querySelector(":scope > " + isSel("SearchByTypePrompt"));
+    input.insertBefore(tag, prompt || null);
+  }
+  function syncTagRow(row, id) {
+    const on = selectedTags().includes(id);
+    const box = row.querySelector('[role="checkbox"]');
+    if (box && box.getAttribute("aria-checked") !== String(on)) box.setAttribute("aria-checked", String(on));
+    const check = row.querySelector(".DialogCheckbox");
+    if (check && check.classList.contains("Active") !== on) check.classList.toggle("Active", on);
+  }
+  // hides Steam's "Search by type" prompt while our tag is there; lays the tag boxes out in two columns so the section is not
+  // so tall that it stretches the pane's first grid row (which left a big gap under the LuaTools section)
+  function ensureFilterCss(d) {
+    if (d.getElementById("game-tags-filter-css")) return;
+    const st = d.createElement("style");
+    st.id = "game-tags-filter-css";
+    st.textContent = classSelectors("SearchByTypePrompt").map((c) => `[data-gt-tag] ~ ${c}`).join(", ") + " { display: none !important; }\n[data-gt-tag] { cursor: pointer; }\n[data-gt-tag] svg { width: 10px !important; height: 10px !important; }\n[data-gt-bucket] > :last-child { display: grid !important; grid-template-columns: 1fr 1fr; column-gap: 8px; }";
+    d.head.appendChild(st);
+  }
+  function tagFilterPane(d) {
+    ensureFilterCss(d);
+    try {
+      syncTagFilter();
+      tagSearchBox(d);
+    } catch {
+    }
+    if (/Big Picture/i.test(d.title || "")) {
+      try {
+        bpmFilterPane(d);
+      } catch (e) {
+        console.warn("Game Tags: Big Picture filter failed", e);
+      }
+      return;
+    }
+    const data = load();
+    const entries = [...data.tags.map((t) => ({ id: t.id, name: t.name })), { id: UNTAGGED, name: "Untagged" }];
+    d.querySelectorAll(isSel("FilterBucket", "FilterBucketLabel")).forEach((playState) => {
+      if (!hasSteamClass(playState, "PlayState", "FilterBucketLabel")) return;
+      const area = playState.parentElement;
+      const label = playState.querySelector(":scope > " + isSel("FilterBucketLabel"));
+      const steamBoxes = playState.querySelector(":scope > " + isSel("FilterBucketBoxes"));
+      if (!area || !label || !steamBoxes) return;
+      let bucket = area.querySelector(":scope > [data-gt-bucket]");
+      if (!bucket) {
+        bucket = playState.cloneNode(false);
+        for (const c of ["PlayState", ...String(steamClass("PlayState", "FilterBucketLabel") ?? "").split(" ")]) if (c) bucket.classList.remove(c);
+        // the copy must not carry the classes Steam adds to elements it has registered (they make the whole block react to hover)
+        bucket.classList.remove("Focusable", "gpfocus", "gpfocuswithin");
+        bucket.setAttribute("data-gt-bucket", "");
+        const title = label.cloneNode(true);
+        title.textContent = "Tags";
+        bucket.append(title, steamBoxes.cloneNode(false));
+      }
+      if (bucket.parentElement !== area) area.appendChild(bucket); // only once: other plugins (LuaTools) also add a last section, and re-appending in turn makes both flash
+      const boxes = bucket.querySelector(":scope > " + isSel("FilterBucketBoxes"));
+      const model = steamBoxes.querySelector(":scope > " + isSel("Row", "FilterBucketBoxes"));
+      if (!boxes || !model) return;
+      const have = [...boxes.children].map((r) => r.getAttribute("data-gt-id"));
+      if (have.join("|") !== entries.map((e) => e.id).join("|")) {
+        boxes.textContent = "";
+        for (const e of entries) {
+          const row = model.cloneNode(true);
+          row.classList.remove("Focusable", "gpfocus", "gpfocuswithin");
+          row.setAttribute("data-gt-id", e.id);
+          const text = row.querySelector(".DialogToggle_Label span") || row.querySelector(".DialogToggle_Label");
+          if (text) text.textContent = e.name;
+          const toggle = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const cur = selectedTags();
+            setSelection(cur.includes(e.id) ? cur.filter((x) => x !== e.id) : [...cur, e.id]);
+            allDocs().forEach(tagFilterPane);
+          };
+          row.addEventListener("click", toggle);
+          row.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter" || ev.key === " ") toggle(ev);
+          });
+          boxes.appendChild(row);
+        }
+      }
+      [...boxes.children].forEach((row) => syncTagRow(row, row.getAttribute("data-gt-id")));
+    });
+  }
+  // Big Picture: the same "Tags" card as on the desktop, put above the Players card. It is rendered with React (Focusable rows)
+  // under the navigation node that holds the other cards, so the controller can reach and tick the boxes.
+  function bpmFilterPane(d) {
+    d.querySelectorAll("[data-gt-bucket]").forEach((e) => e.remove()); // the plain desktop-style copy has no controller support
+    const buckets = [...d.querySelectorAll(isSel("FilterBucket", "FilterBucketLabel"))].filter((b) => !b.hasAttribute("data-gt-host"));
+    const players = buckets[0];
+    const area = players?.parentElement;
+    let host = d.querySelector("[data-gt-host]");
+    if (!players || !area) {
+      if (host && !host.isConnected) host = null;
+      return;
+    }
+    const label = players.querySelector(":scope > " + isSel("FilterBucketLabel"));
+    const boxes = players.querySelector(":scope > " + isSel("FilterBucketBoxes"));
+    const model = boxes?.querySelector(":scope > " + isSel("Row", "FilterBucketBoxes"));
+    if (!label || !boxes || !model) return;
+    const data = load();
+    const entries = [...data.tags.map((t) => ({ id: t.id, name: t.name })), { id: UNTAGGED, name: "Untagged" }];
+    const sel2 = selectedTags();
+    const sig = entries.map((e) => e.id + e.name).join("|") + "#" + sel2.join(",");
+    if (host && host.parentElement === area && host.nextElementSibling === players && host.__gtSig === sig) return;
+    const R = window.SP_REACT;
+    const { Focusable } = window.MILLENNIUM_API;
+    if (!host || !host.isConnected) {
+      host = d.createElement("div");
+      host.setAttribute("data-gt-host", "");
+      host.style.display = "contents";
+      host.__gtRoot = window.SP_REACTDOM.createRoot(host);
+    }
+    if (host.parentElement !== area || host.nextElementSibling !== players) area.insertBefore(host, players);
+    host.__gtSig = sig;
+    const cleanRow = (id, name) => {
+      const c = model.cloneNode(true);
+      c.classList.remove("Focusable", "gpfocus", "gpfocuswithin");
+      c.querySelectorAll(".Focusable").forEach((e) => e.classList.remove("Focusable"));
+      const text = c.querySelector(".DialogToggle_Label span") || c.querySelector(".DialogToggle_Label");
+      if (text) text.textContent = name;
+      const on = sel2.includes(id);
+      c.querySelector('[role="checkbox"]')?.setAttribute("aria-checked", String(on));
+      c.querySelector(".DialogCheckbox")?.classList.toggle("Active", on);
+      return c.innerHTML;
+    };
+    let last = 0;
+    const toggle = (id) => {
+      if (Date.now() - last < 300) return; // a press can arrive as both a click and an activate
+      last = Date.now();
+      const cur = selectedTags();
+      setSelection(cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
+      try {
+        bpmFilterPane(d);
+      } catch {
+      }
+    };
+    const rows = entries.map((e) => R.createElement(Focusable, {
+      key: e.id,
+      className: model.className.split(" ").filter((c) => c && c !== "Focusable").join(" "),
+      onClick: () => toggle(e.id),
+      onActivate: () => toggle(e.id),
+      onOKActionDescription: "Toggle",
+      noFocusRing: true, // Steam's own rows show only the white highlight, no ring
+      focusClassName: "gpfocuswithin" // Steam's highlight rule (white row) is written for .gpfocuswithin
+    }, R.createElement("div", { style: { display: "contents" }, dangerouslySetInnerHTML: { __html: cleanRow(e.id, e.name) } })));
+    const titleClass = label.className;
+    const boxesClass = boxes.className;
+    // Steam's own card component (a "panel group": select the card, press A to go in, then move between the boxes), taken
+    // from the Players card's React fiber so the Tags card behaves exactly like the others
+    let Group = null;
+    let g = players[Object.keys(players).find((k) => k.startsWith("__reactFiber"))];
+    for (; g; g = g.return) {
+      const pr = g.memoizedProps;
+      if (g.type && typeof g.type === "object" && g.type.render && pr && pr["flow-children"] && !("onOKButton" in pr) && !("onActivate" in pr)) {
+        Group = g.type;
+        break;
+      }
+    }
+    const titleId = "game-tags-filter-title";
+    const cardClass = (steamClass("FilterBucket", "FilterBucketLabel") ?? "").split(" ").filter(Boolean).join(" ");
+    const inner = [R.createElement("div", { key: "t", id: titleId, className: titleClass }, "Tags"), R.createElement("div", { key: "b", className: boxesClass, tabIndex: -1 }, rows)];
+    const card = Group ? R.createElement(Group, { className: cardClass, "flow-children": "column", "aria-labelledby": titleId }, inner) : R.createElement("div", { className: cardClass }, inner);
+    // our own React root doesn't inherit Steam's React contexts (navigation node, and the one that makes focus classes and
+    // the focus ring work), so every context provided above the Players card is provided again here, nearest value wins.
+    // The navigation context gets the node that holds the cards, not the Players card's own node.
+    const seen = new Set();
+    const provide = [];
+    for (let f = players[Object.keys(players).find((k) => k.startsWith("__reactFiber"))]; f; f = f.return) {
+      if (f.tag !== 10 || !f.type || seen.has(f.type)) continue;
+      const v = f.memoizedProps?.value;
+      if (v && typeof v === "object" && typeof v.AddChild === "function" && v.m_element && !(v.m_element !== players && v.m_element.contains(players))) continue;
+      seen.add(f.type);
+      provide.push([f.type, v]);
+    }
+    let tree = card;
+    for (let i = 0; i < provide.length; i++) tree = R.createElement(provide[i][0], { value: provide[i][1] }, tree);
+    host.__gtRoot.render(tree);
+  }
+  function removeTagFilterUi(d) {
+    d.querySelectorAll("[data-gt-host]").forEach((e) => {
+      try {
+        e.__gtRoot?.unmount();
+      } catch {
+      }
+      e.remove();
+    });
+    d.querySelectorAll("[data-gt-bucket], [data-gt-tag], #game-tags-filter-css").forEach((e) => e.remove());
   }
   var TAG_ICON_PATH = "M2 2H12.414L22.414 12L12 22.414L2 12.414ZM4 4L4 11.586L12 19.586L19.586 12L11.586 4ZM6.5 8a1.5 1.5 0 1 1 3 0a1.5 1.5 0 1 1 -3 0Z";
   var ToolTipCmp = null;
@@ -1011,15 +1181,11 @@ var __gt = (() => {
   var dirty = true;
   window.addEventListener("game-tags:changed", () => dirty = true);
   function sync() {
-    try {
-      cleanupFilterIfLeft();
-    } catch {
-    }
     const data = load();
     for (const d of allDocs()) {
       decorateLibrary(d, data);
       try {
-        injectFilterButton(d);
+        tagFilterPane(d);
       } catch {
       }
     }
@@ -1063,13 +1229,12 @@ var __gt = (() => {
       d.getElementById(BAR_ID)?.remove();
       d.getElementById("game-tags-bpm-bar")?.remove();
       d.querySelectorAll("." + LIB_CLASS).forEach((e) => e.remove());
-      const fb = d.getElementById(FILTER_BTN_ID);
-      try {
-        fb?.__gtRoot?.unmount();
-      } catch {
-      }
-      fb?.remove();
+      removeTagFilterUi(d);
     });
+    try {
+      for (const k of [libraryFilter(), searchFilter()]) if (k?.m_filterSpec?.[FILTER_KEY]) k.m_filterSpec[FILTER_KEY] = 0;
+    } catch {
+    }
     closePopover();
   }
   var { DialogControlsSection, DialogControlsSectionHeader, Field, TextField, DialogButton, DialogButtonPrimary } = window.MILLENNIUM_API;

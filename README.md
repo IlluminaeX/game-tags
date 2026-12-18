@@ -11,3 +11,7 @@ Install: copy this folder to `Steam/millennium/plugins/game-tags` and enable it 
 ## Big Picture mode
 
 Tags work in Big Picture too: tag chips show on library tiles, the game's options menu has a **Tags** group, and the game page has a **+ Tag** button next to the controller/settings buttons that opens a gamepad-friendly tag menu.
+
+## Filtering by tag
+
+Library Filters has a **Tags** section (desktop and Big Picture) with a checkbox per tag plus Untagged. Ticking tags narrows the game list and collection pages to games with any of them, and a chip appears in the search box.
