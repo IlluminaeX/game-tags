@@ -3,6 +3,6 @@
   "common_name": "Game Tags",
   "description": "Playnite-style tags (completion status etc.) on games.",
   "author": "Dani",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "useBackend": false
 }

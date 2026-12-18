@@ -620,6 +620,14 @@ var __gt = (() => {
     return null;
   }
   function decorateLibrary(d, data) {
+    // the Downloads page lists games as tiles too, but tags aren't needed there
+    try {
+      if (!/Big Picture/i.test(d.title || "") && String(window.MainWindowBrowserManager?.m_lastLocation?.pathname ?? "").startsWith("/library/downloads")) {
+        d.querySelectorAll("." + LIB_CLASS).forEach((e) => e.remove());
+        return;
+      }
+    } catch {
+    }
     const byId = new Map(data.tags.map((t) => [t.id, t]));
     const items = d.querySelectorAll(sel("GameListEntryContainer") + ", " + sel("LibraryItemBox", "Landscape"));
     items.forEach((item) => {
