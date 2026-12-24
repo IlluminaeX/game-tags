@@ -1313,81 +1313,11 @@ var __gt = (() => {
     const found = findInTree(tree, (node) => node?.app?.appid || node?.overview?.appid, { walkable: ["props", "children", "_owner", "pendingProps"] });
     return found?.app?.appid ?? found?.overview?.appid;
   };
-  // Steam's "Add to" and "Remove from" submenus become one "Collections" submenu that works like Tags: collections the game
-  // is not in add it on click, collections it is already in are greyed with a red X that removes it. Steam's own menu items
-  // (and their add/remove actions, which also cover a multi-selection) are reused, so nothing about collections is redone here.
-  var COLLECTIONS_KEY = "game-tags-collections";
-  var collectionsCss = () => cssFor("contextMenuItem", "contextMenuContents", (c) => c + ":has(.gt-applied), " + c + ":has(.gt-applied):hover, " + c + ":has(.gt-applied):focus, " + c + ":has(.gt-applied).Focused") + " { background: transparent !important; box-shadow: none !important; outline: none !important; } " + cssFor("contextMenuItem", "contextMenuContents", (c) => c + ":has(.gt-applied)") + " { pointer-events: none !important; cursor: default !important; } .gt-xwrap, .tool-tip-source:has(> .gt-x) { margin-left: -20px; margin-right: 6px; flex: 0 0 14px; } .gt-x { transition: background-color 0.12s, transform 0.12s; } .gt-x:hover { background: #ff6b63 !important; transform: scale(1.12); }";
   var menuKids = (el) => {
     const c = el?.props?.children;
     return Array.isArray(c) ? c : c ? [c] : [];
   };
-  var combineCollectionMenus = (menuItems) => {
-    if (!MenuGroup || !Array.isArray(menuItems) || menuItems.some((item) => item?.key === COLLECTIONS_KEY)) return false;
-    const addIndex = menuItems.findIndex((el) => menuKids(el).some((k) => k?.key === "add-all-to-new"));
-    if (addIndex === -1) return false;
-    const removeIndex = menuItems.findIndex((el) => menuKids(el).some((k) => String(k?.key ?? "").startsWith("remove-from-")));
-    const removers = new Map();
-    if (removeIndex !== -1) menuKids(menuItems[removeIndex]).forEach((k) => {
-      const key = String(k?.key ?? "");
-      if (key.startsWith("remove-from-")) removers.set(key.slice("remove-from-".length), k);
-    });
-    const h = window.SP_REACT.createElement;
-    const ToolTip = getToolTip();
-    const children = menuKids(menuItems[addIndex]).map((item) => {
-      const key = String(item?.key ?? "");
-      if (!key.startsWith("add-to-")) return item; // the separator and "New collection..."
-      const id = key.slice("add-to-".length);
-      const remover = removers.get(id);
-      if (!remover) return window.SP_REACT.cloneElement(item, { key: "collection-" + id });
-      // already in this collection. With several games selected and only some of them in it, the name still adds the rest.
-      const canAdd = !item.props.disabled;
-      let removed = false;
-      const remove = () => {
-        if (removed) return;
-        removed = true;
-        remover.props.onSelected?.();
-      };
-      const btn = h(
-        "span",
-        {
-          className: "gt-x",
-          onMouseDown: remove,
-          onPointerDown: remove,
-          onClick: remove,
-          style: { position: "relative", display: "block", width: 14, height: 14, borderRadius: 4, background: "#e53935", flex: "0 0 14px", cursor: "pointer", pointerEvents: "auto", boxSizing: "border-box" }
-        },
-        h("svg", { width: 8, height: 8, viewBox: "0 0 10 10", style: { position: "absolute", left: 3, top: 3, width: 8, height: 8, margin: 0, padding: 0, display: "block", pointerEvents: "none" } }, h("path", { d: "M2 2L8 8M8 2L2 8", stroke: "#fff", strokeWidth: 1.6, strokeLinecap: "round", fill: "none" }))
-      );
-      const x = ToolTip ? h(ToolTip, { toolTipContent: "Remove from collection", direction: "left" }, btn) : h("span", { className: "gt-xwrap", title: "Remove from collection", style: { display: "flex" } }, btn);
-      return window.SP_REACT.cloneElement(
-        item,
-        { key: "collection-" + id, disabled: false, onSelected: canAdd ? item.props.onSelected : () => {
-        } },
-        h("span", { className: canAdd ? void 0 : "gt-applied", onClick: canAdd ? void 0 : (e) => {
-          if (!e.target?.closest?.(".gt-x")) e.stopPropagation();
-        }, style: { display: "flex", alignItems: "center", justifyContent: "flex-start", gap: 0, width: "100%", paddingLeft: 8, boxSizing: "border-box" } }, x, h("span", { style: canAdd ? void 0 : { opacity: 0.4, pointerEvents: "none" } }, item.props.children), canAdd ? null : h("style", null, collectionsCss()))
-      );
-    });
-    const label = window.LocalizationManager?.LocalizeString?.("#Menu_Collections") || "Collections";
-    const group = h(MenuGroup, { key: COLLECTIONS_KEY, label }, children);
-    // take out Steam's two submenus (the later one first so the earlier index stays right), then put Collections
-    // right under Manage, or where "Add to" was if Manage isn't there (kiosk mode)
-    [addIndex, removeIndex].filter((i) => i !== -1).sort((a, b) => b - a).forEach((i) => menuItems.splice(i, 1));
-    const manageLabel = window.LocalizationManager?.LocalizeString?.("#GameAction_Manage") || "Manage";
-    const manageIndex = menuItems.findIndex((el) => el?.props?.label === manageLabel);
-    menuItems.splice(manageIndex !== -1 ? manageIndex + 1 : Math.min(addIndex, menuItems.length), 0, group);
-    return true;
-  };
-  var insertTagsMenuItem = (menuItems, appid) => {
-    let combined = false;
-    try {
-      combined = combineCollectionMenus(menuItems);
-    } catch (e) {
-      console.warn("Game Tags: could not combine collection menus", e);
-    }
-    return insertTagsOnly(menuItems, appid) || combined;
-  };
+  var insertTagsMenuItem = (menuItems, appid) => insertTagsOnly(menuItems, appid);
   var findSteamNewCollection = (menuItems) => {
     for (const el of menuItems) {
       const kids = menuKids(el);
